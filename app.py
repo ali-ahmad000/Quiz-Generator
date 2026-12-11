@@ -6,9 +6,11 @@ from groq import Groq
 
 load_dotenv()
 
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+
 st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠", layout="centered")
 st.title("🧠 AI Quiz Generator")
-st.caption("Powered by Groq API (`llama-3.1-8b-instant`)")
+st.caption(f"Powered by Groq API (`{DEFAULT_MODEL}`)")
 
 # Get API key from environment or sidebar input
 env_key = os.getenv("GROQ_API_KEY", "")
@@ -22,8 +24,19 @@ with st.sidebar:
     )
     model_name = st.selectbox(
         "Model",
-        options=["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"],
+        options=[
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+        ],
         index=0,
+    )
+    reasoning_effort = st.selectbox(
+        "Reasoning Effort (GPT-OSS)",
+        options=["low", "medium", "high"],
+        index=0,
+        help="Lower effort gives faster quiz generation; higher effort adds deeper reasoning.",
     )
 
 if "quiz_data" not in st.session_state:
@@ -32,8 +45,16 @@ if "submitted" not in st.session_state:
     st.session_state.submitted = False
 
 
-def generate_quiz(client: Groq, topic: str, num_questions: int, difficulty: str, model: str) -> list[dict]:
+def generate_quiz(
+    client: Groq,
+    topic: str,
+    num_questions: int,
+    difficulty: str,
+    model: str,
+    effort: str,
+) -> list[dict]:
     system_prompt = (
+        f"Reasoning: {effort}\n"
         "You are a quiz generator. Return ONLY valid JSON matching this exact schema:\n"
         '{"questions": [{"question": "string", "options": ["A", "B", "C", "D"], '
         '"answer_index": 0, "explanation": "string"}]}\n'
@@ -77,7 +98,7 @@ if st.button("Generate Quiz", type="primary"):
     elif not topic.strip():
         st.warning("Please enter a quiz topic first.")
     else:
-        with st.spinner("Generating quiz questions..."):
+        with st.spinner(f"Generating quiz questions with {model_name}..."):
             try:
                 groq_client = Groq(api_key=api_key.strip())
                 st.session_state.quiz_data = generate_quiz(
@@ -86,6 +107,7 @@ if st.button("Generate Quiz", type="primary"):
                     num_questions=num_questions,
                     difficulty=difficulty,
                     model=model_name,
+                    effort=reasoning_effort,
                 )
                 st.session_state.submitted = False
             except Exception as exc:
