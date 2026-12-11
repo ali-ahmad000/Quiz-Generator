@@ -12,7 +12,6 @@ st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠", layout="cen
 st.title("🧠 AI Quiz Generator")
 st.caption(f"Powered by Groq API (`{DEFAULT_MODEL}`)")
 
-# Get API key from environment or sidebar input
 env_key = os.getenv("GROQ_API_KEY", "")
 with st.sidebar:
     st.header("Configuration")
@@ -33,16 +32,18 @@ with st.sidebar:
         index=0,
     )
     reasoning_effort = st.selectbox(
-        "Reasoning Effort (GPT-OSS)",
+        "Reasoning Effort",
         options=["low", "medium", "high"],
         index=0,
-        help="Lower effort gives faster quiz generation; higher effort adds deeper reasoning.",
+        help="Controls how much internal reasoning the model uses before returning JSON.",
     )
 
 if "quiz_data" not in st.session_state:
     st.session_state.quiz_data = None
 if "submitted" not in st.session_state:
     st.session_state.submitted = False
+if "user_answers" not in st.session_state:
+    st.session_state.user_answers = {}
 
 
 def generate_quiz(
@@ -54,27 +55,36 @@ def generate_quiz(
     effort: str,
 ) -> list[dict]:
     system_prompt = (
-        f"Reasoning: {effort}\n"
         "You are a quiz generator. Return ONLY valid JSON matching this exact schema:\n"
         '{"questions": [{"question": "string", "options": ["A", "B", "C", "D"], '
         '"answer_index": 0, "explanation": "string"}]}\n'
-        "Rules: Exactly 4 options per question. answer_index must be an integer 0-3. "
-        "No markdown fences or extra text."
+        "Rules:\n"
+        "- Exactly 4 distinct options per question.\n"
+        "- Never include, bold, label, or hint at the correct answer inside the question text or options.\n"
+        "- Put the explanation ONLY inside the 'explanation' field (shown only after grading).\n"
+        "- answer_index must be an integer 0-3.\n"
+        "- No markdown fences or extra text."
     )
     user_prompt = (
         f"Create a {difficulty} multiple-choice quiz about '{topic}' "
-        f"with {num_questions} questions."
+        f"with {num_questions} questions. Do not reveal answers in the questions or choices."
     )
 
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
+    request_kwargs = {
+        "model": model,
+        "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=0.4,
-        response_format={"type": "json_object"},
-    )
+        "temperature": 0.4,
+        "response_format": {"type": "json_object"},
+    }
+
+    if model.startswith("openai/gpt-oss-"):
+        request_kwargs["reasoning_effort"] = effort
+        request_kwargs["reasoning_format"] = "hidden"
+
+    response = client.chat.completions.create(**request_kwargs)
 
     raw_content = response.choices[0].message.content or "{}"
     parsed = json.loads(raw_content)
@@ -110,12 +120,15 @@ if st.button("Generate Quiz", type="primary"):
                     effort=reasoning_effort,
                 )
                 st.session_state.submitted = False
+                st.session_state.user_answers = {}
+                for idx in range(len(st.session_state.quiz_data)):
+                    st.session_state.pop(f"q_{idx}", None)
             except Exception as exc:
                 st.error(f"Failed to generate quiz: {exc}")
 
 if st.session_state.quiz_data:
     st.divider()
-    user_answers = {}
+    current_selections = {}
 
     with st.form("quiz_form"):
         for idx, q in enumerate(st.session_state.quiz_data):
@@ -124,18 +137,23 @@ if st.session_state.quiz_data:
             choice = st.radio(
                 label=f"Select answer for Q{idx + 1}",
                 options=range(len(options)),
+                index=None,
                 format_func=lambda i, opts=options: opts[i],
                 key=f"q_{idx}",
                 label_visibility="collapsed",
             )
-            user_answers[idx] = choice
+            current_selections[idx] = choice
             st.write("")
 
         submit_btn = st.form_submit_button("Submit Quiz")
         if submit_btn:
-            st.session_state.submitted = True
+            if any(val is None for val in current_selections.values()):
+                st.warning("Please select an answer for every question before submitting.")
+            else:
+                st.session_state.user_answers = current_selections
+                st.session_state.submitted = True
 
-    if st.session_state.submitted:
+    if st.session_state.submitted and st.session_state.user_answers:
         score = 0
         total = len(st.session_state.quiz_data)
         st.divider()
@@ -143,7 +161,7 @@ if st.session_state.quiz_data:
 
         for idx, q in enumerate(st.session_state.quiz_data):
             correct_idx = int(q["answer_index"])
-            picked_idx = user_answers.get(idx, 0)
+            picked_idx = int(st.session_state.user_answers[idx])
             is_correct = picked_idx == correct_idx
             if is_correct:
                 score += 1
